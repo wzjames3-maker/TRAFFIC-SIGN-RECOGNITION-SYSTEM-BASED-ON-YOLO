@@ -1,0 +1,13 @@
+.code-review-graph/
+logs/
+__pycache__/
+*.pyc
+.env
+uploads/
+temp/
+*.db
+*.db-shm
+*.db-wal
+.jwt_secret
+*.pt
+0.27/

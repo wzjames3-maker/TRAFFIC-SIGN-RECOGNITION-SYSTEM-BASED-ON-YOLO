@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>交通标志智能检测系统 v2.2.0</title>
+    <link rel="stylesheet" href="/static/css/style.css?v=3">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+<!-- ==================== 顶栏 ==================== -->
+<div id="topbar">
+    <span class="title">  交通标志检测系统</span>
+    <div class="nav-tabs" id="nav-tabs">
+        <button class="nav-tab active" data-page="dashboard" onclick="switchPage('dashboard')">  仪表盘</button>
+        <button class="nav-tab" data-page="detect" onclick="switchPage('detect')">  检测</button>
+        <button class="nav-tab" data-page="analysis" onclick="switchPage('analysis')">  分析</button>
+        <button class="nav-tab" data-page="history" onclick="switchPage('history')">  历史</button>
+    </div>
+    <span class="spacer"></span>
+    <span id="user-display" class="user-label"></span>
+    <button class="btn" id="btn-change-pw" onclick="changePasswordDialog()" style="display:none;">修改密码</button>
+    <button class="btn" onclick="AUTH.logout()">退出</button>
+    <button class="btn" onclick="showAbout()">关于</button>
+</div>
+
+<!-- ==================== 页面 0: 仪表盘 ==================== -->
+<div id="page-dashboard" class="page active">
+    <div class="page-content">
+        <!-- 问候语 + 实时时钟 -->
+        <div class="dashboard-header">
+            <div class="dash-greeting">
+                <div class="greeting-text" id="dash-greeting-text">下午好</div>
+                <div class="greeting-user" id="dash-greeting-user"></div>
+            </div>
+            <div class="dash-clock-wrap">
+                <div class="dash-clock" id="dash-clock">--:--:--</div>
+                <div class="dash-date" id="dash-date">----年--月--日 星期-</div>
+            </div>
+        </div>
+
+        <!-- 状态卡片 -->
+        <div class="stat-cards dashboard-status-cards">
+            <!-- 模型状态（带脉冲灯） -->
+            <div class="stat-card dash-card">
+                <div class="card-top">
+                    <span class="status-dot" id="dash-status-dot"></span>
+                    <span class="card-title">模型状态</span>
+                </div>
+                <div class="dash-card-body">
+                    <div class="card-value" id="dash-model-status">--</div>
+                </div>
+            </div>
+            <!-- 当前设备 -->
+            <div class="stat-card dash-card">
+                <div class="card-top">
+                    <span class="card-icon">⚙</span>
+                    <span class="card-title">当前设备</span>
+                </div>
+                <div class="dash-card-body">
+                    <div class="card-value" id="dash-device">--</div>
+                </div>
+            </div>
+            <!-- 今日检测（环形进度条） -->
+            <div class="stat-card dash-card dash-card-ring">
+                <div class="card-top">
+                    <span class="card-title">今日检测</span>
+                </div>
+                <div class="dash-card-body">
+                    <div class="ring-container">
+                        <svg class="ring-svg" viewBox="0 0 36 36">
+                            <path class="ring-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#333" stroke-width="2.5" />
+                            <path class="ring-fill" id="dash-ring-fill" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="url(#ring-gradient)" stroke-width="2.5" stroke-dasharray="100, 100" stroke-dashoffset="100" stroke-linecap="round" />
+                            <defs>
+                                <linearGradient id="ring-gradient" x1="0%" y1="0%" x2="100%" y2="0%">
+                                    <stop offset="0%" stop-color="#4caf50" />
+                                    <stop offset="100%" stop-color="#81c784" />
+                                </linearGradient>
+                            </defs>
+                        </svg>
+                        <div class="ring-label">
+                            <span class="ring-value" id="dash-today-count">0</span>
+                            <span class="ring-sub" id="dash-ring-target">/ 10</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <!-- 总检测数 -->
+            <div class="stat-card dash-card">
+                <div class="card-top">
+                    <span class="card-icon"> </span>
+                    <span class="card-title">累计检测</span>
+                </div>
+                <div class="dash-card-body">
+                    <div class="card-value" id="dash-total-detections">0</div>
+                    <div style="font-size:17px;color:#808080;margin-top:5px;">共 <span id="dash-total-files">0</span> 个文件</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 图表 + 耗时统计 双列 -->
+        <div class="dashboard-grid">
+            <div class="panel-section dashboard-chart">
+                <div class="section-header">
+                    <span class="section-title">每日检测趋势</span>
+                    <span style="font-size:11px;color:var(--text-muted);">近7天</span>
+                </div>
+                <canvas id="dash-trend-chart" style="max-height:220px;"></canvas>
+            </div>
+
+            <div class="panel-section">
+                <div class="section-header">
+                    <span class="section-title">检测耗时统计</span>
+                </div>
+                <div class="time-stats-grid">
+                    <div class="time-stat-item">
+                        <div class="time-stat-label">最快</div>
+                        <div class="time-stat-value" id="dash-time-min">--</div>
+                    </div>
+                    <div class="time-stat-item">
+                        <div class="time-stat-label">最慢</div>
+                        <div class="time-stat-value" id="dash-time-max">--</div>
+                    </div>
+                    <div class="time-stat-item">
+                        <div class="time-stat-label">平均</div>
+                        <div class="time-stat-value" id="dash-time-avg">--</div>
+                    </div>
+                    <div class="time-stat-item">
+                        <div class="time-stat-label">P90</div>
+                        <div class="time-stat-value" id="dash-time-p90">--</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 最近检测记录 -->
+        <div class="panel-section">
+            <div class="section-header">
+                <span class="section-title">最近检测记录</span>
+            </div>
+            <div class="history-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>时间</th><th>类型</th><th>文件名</th><th>状态</th>
+                            <th>检测数</th><th>耗时(s)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="dash-recent-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== 页面 1: 检测 ==================== -->
+<div id="page-detect" class="page">
+    <div id="app">
+        <!-- ---- 侧边栏 ---- -->
+        <div id="sidebar">
+            <div class="logo-title">交通标志检测</div>
+            <div class="logo-sub">YOLOv8 · 工业版</div>
+            <hr class="divider">
+
+            <!-- 文件操作 -->
+            <div class="sidebar-group" data-title="文件">
+                <div class="group-content" id="detect-actions">
+                    <button class="sidebar-btn" id="btn-open-image" onclick="openImage()">  打开图片</button>
+                    <button class="sidebar-btn" id="btn-open-video" onclick="openVideo()">  打开视频</button>
+                    <button class="sidebar-btn" id="btn-camera" onclick="toggleCamera()">  摄像头</button>
+                    <button class="sidebar-btn" id="btn-batch" onclick="batchProcess()">  批量处理</button>
+                </div>
+            </div>
+
+            <!-- 参数设置 -->
+            <div class="sidebar-group" data-title="参数设置">
+                <div class="group-content">
+                    <div class="param-row">
+                        <span class="param-label">置信度阈值</span>
+                        <span class="param-value" id="conf-value">0.50</span>
+                        <input type="range" id="conf-slider" min="10" max="95" value="50"
+                               oninput="document.getElementById('conf-value').textContent=(this.value/100).toFixed(2)">
+                    </div>
+                    <div class="param-row">
+                        <span class="param-label">跳帧数</span>
+                        <span class="param-value" id="skip-value">2</span>
+                        <input type="range" id="skip-slider" min="0" max="10" value="2"
+                               oninput="document.getElementById('skip-value').textContent=this.value">
+                    </div>
+                    <div class="param-row" style="grid-template-columns:1fr;gap:4px;">
+                        <span class="param-label">切割尺寸 (Tile Size)</span>
+                        <select id="tile-size-select">
+                            <option value="512">512</option>
+                            <option value="640">640</option>
+                            <option value="800">800</option>
+                            <option value="1024" selected>1024</option>
+                            <option value="1280">1280</option>
+                        </select>
+                    </div>
+                    <div class="param-row">
+                        <span class="param-label">重叠比例</span>
+                        <span class="param-value" id="overlap-value">0.20</span>
+                        <input type="range" id="overlap-slider" min="0" max="50" value="20"
+                               oninput="document.getElementById('overlap-value').textContent=(this.value/100).toFixed(2)">
+                    </div>
+                </div>
+            </div>
+
+            <!-- 模型信息 -->
+            <div class="sidebar-group" data-title="模型信息">
+                <div class="group-content">
+                    <div class="model-info" id="model-status">状态: 加载中...</div>
+                    <div class="model-info path" id="model-path">权重: 未选择</div>
+                    <div class="model-info" id="model-arch">架构: YOLOv8</div>
+                    <div id="model-admin-controls" style="display:none;">
+                        <div class="param-row" style="margin-top:4px;">
+                            <span class="param-label">设备:</span>
+                            <select id="device-select" onchange="switchDevice(this.value)" style="grid-column:2/4;width:100%;">
+                                <option value="cuda:0">cuda:0</option>
+                                <option value="cpu">cpu</option>
+                            </select>
+                        </div>
+                        <button class="model-select-btn" onclick="selectModelFile()">[ 手动选择 best.pt ]</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sidebar-spacer"></div>
+            <div class="sidebar-version">v2.2.0 微服务</div>
+        </div>
+
+        <!-- ---- 中央主区域 ---- -->
+        <div id="main-area">
+            <!-- 统计卡片 -->
+            <div class="stat-cards">
+                <div class="stat-card">
+                    <div class="card-top">
+                        <span class="card-icon">[F]</span>
+                        <span class="card-title">文件数</span>
+                    </div>
+                    <div class="card-value" id="stat-files">0</div>
+                </div>
+                <div class="stat-card">
+                    <div class="card-top">
+                        <span class="card-icon">[D]</span>
+                        <span class="card-title">检测总数</span>
+                    </div>
+                    <div class="card-value" id="stat-detections">0</div>
+                </div>
+                <div class="stat-card">
+                    <div class="card-top">
+                        <span class="card-icon">[T]</span>
+                        <span class="card-title">类型数</span>
+                    </div>
+                    <div class="card-value" id="stat-types">0</div>
+                </div>
+                <div class="stat-card">
+                    <div class="card-top">
+                        <span class="card-icon">[S]</span>
+                        <span class="card-title">处理速度</span>
+                    </div>
+                    <div class="card-value" id="stat-fps">--</div>
+                </div>
+            </div>
+
+            <!-- 检测视图 -->
+            <div class="tab-content" id="detect-view">
+                <div id="drop-area" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)" onclick="openImage()" class="viewer-hide">
+                    拖放图片/视频到此处<br>或使用左侧按钮
+                </div>
+                <div id="image-display" class="hidden" style="position:relative;">
+                    <canvas id="detection-canvas" style="max-width:100%;max-height:100%;display:block;"></canvas>
+                    <div id="loading-overlay" class="hidden" style="position:absolute;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;background:var(--bg-display);flex-direction:column;gap:12px;color:#808080;">
+                        <div class="loading-spinner"></div>
+                        <span>正在处理...</span>
+                    </div>
+                </div>
+                <div class="video-controls hidden" id="video-controls">
+                    <button class="ctrl-btn" id="btn-play-pause" onclick="togglePlayPause()" disabled>⏸</button>
+                    <button class="ctrl-btn" id="btn-stop-video" onclick="stopVideoProcessing()" disabled title="停止">⏹</button>
+                    <span class="time-label" id="video-time">00:00</span>
+                    <input type="range" class="seek-slider" id="seek-slider" min="0" max="1000" value="0"
+                           onmousedown="seekPressed()" oninput="seekMoved(this.value)" onmouseup="seekReleased()">
+                    <span class="time-label" id="video-duration">00:00</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- ---- 右侧结果面板 ---- -->
+        <div id="result-panel">
+            <div class="panel-title">当前检测</div>
+
+            <div class="result-group" data-title="检测信息">
+                <div class="group-inner">
+                    <div class="result-label" id="current-file">文件: --</div>
+                    <div class="result-value" id="current-result">结果: 等待中...</div>
+                    <div class="result-label" id="current-time">耗时: --</div>
+                </div>
+            </div>
+
+            <div class="result-group" data-title="快捷操作">
+                <div class="group-inner" style="gap:8px;">
+                    <button class="action-btn primary" id="btn-save-result" onclick="saveResult()" disabled>  保存结果图</button>
+                    <button class="action-btn" onclick="clearResults()">  清空视图</button>
+                </div>
+            </div>
+
+            <div class="panel-spacer"></div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== 页面 2: 分析 ==================== -->
+<div id="page-analysis" class="page">
+    <div class="page-content">
+        <!-- 统计卡片（复用） -->
+        <div class="stat-cards">
+            <div class="stat-card">
+                <div class="card-top"><span class="card-icon">[F]</span><span class="card-title">文件数</span></div>
+                <div class="card-value stat-files-ref">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="card-top"><span class="card-icon">[D]</span><span class="card-title">检测总数</span></div>
+                <div class="card-value stat-detections-ref">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="card-top"><span class="card-icon">[T]</span><span class="card-title">类型数</span></div>
+                <div class="card-value stat-types-ref">0</div>
+            </div>
+        </div>
+
+        <div class="analysis-grid">
+            <!-- 左列: 实时检测列表 -->
+            <div class="analysis-col">
+                <div class="panel-section">
+                    <div class="section-header">
+                        <span class="section-title">实时检测</span>
+                        <span class="realtime-count" id="realtime-count">检测数: 0</span>
+                        <button class="clear-btn" onclick="clearRealtimeList()">清空</button>
+                    </div>
+                    <div class="realtime-list-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr><th>时间</th><th>类型</th><th>置信度</th></tr>
+                            </thead>
+                            <tbody id="realtime-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右列: 统计 + 导出 -->
+            <div class="analysis-col">
+                <div class="panel-section">
+                    <div class="section-header">
+                        <span class="section-title">类型统计</span>
+                    </div>
+                    <div class="stats-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr><th>类型</th><th>数量</th><th>占比</th></tr>
+                            </thead>
+                            <tbody id="stats-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel-section">
+                    <div class="section-header">
+                        <span class="section-title">导出下载</span>
+                    </div>
+                    <div class="export-actions">
+                        <button class="action-btn" id="btn-download-csv" onclick="downloadReport('csv')">  下载 CSV</button>
+                        <button class="action-btn" id="btn-download-json" onclick="downloadReport('json')">  下载 JSON</button>
+                        <div class="export-status" id="export-status"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 检测日志（整行） -->
+        <div class="panel-section">
+            <div class="section-header">
+                <span class="section-title">检测日志</span>
+            </div>
+            <div id="log-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr><th>时间</th><th>文件</th><th>类型</th><th>置信度</th><th>帧号</th></tr>
+                    </thead>
+                    <tbody id="log-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== 页面 3: 历史 ==================== -->
+<div id="page-history" class="page">
+    <div class="page-content">
+        <div class="panel-section">
+            <div class="section-header">
+                <span class="section-title">历史记录</span>
+                <div class="history-filters">
+                    <select id="hist-type" onchange="loadHistory(1)">
+                        <option value="">全部类型</option>
+                        <option value="image">图片</option>
+                        <option value="video">视频</option>
+                        <option value="camera">摄像头</option>
+                    </select>
+                    <input type="date" id="hist-start" onchange="loadHistory(1)">
+                    <span>至</span>
+                    <input type="date" id="hist-end" onchange="loadHistory(1)">
+                    <button class="small-btn" onclick="loadHistory(1)">查询</button>
+                    <span class="spacer"></span>
+                    <button class="small-btn" onclick="exportHistory('csv')">导出CSV</button>
+                    <button class="small-btn" onclick="exportHistory('json')">导出JSON</button>
+                    <button class="small-btn" style="color:#e06060;" onclick="deleteAllData()">删除所有数据</button>
+                </div>
+            </div>
+            <div class="history-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>时间</th><th>类型</th><th>文件名</th><th>状态</th>
+                            <th>检测数</th><th>耗时(s)</th><th style="width:80px;">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="history-tbody"></tbody>
+                </table>
+            </div>
+            <div class="history-pagination" id="history-pagination"></div>
+        </div>
+
+        <!-- 用户管理入口（管理员可见） -->
+        <div class="panel-section" id="user-mgmt-section" style="display:none;">
+            <div class="section-header">
+                <span class="section-title">  用户管理</span>
+                <button class="small-btn" onclick="openUserManagement()">打开管理面板</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== 状态栏 ==================== -->
+<div id="statusbar">
+    <div class="status-left">
+        <span id="status-message">就绪</span>
+    </div>
+    <div class="status-right">
+        <span id="status-model">模型: 未加载</span>
+        <span id="status-time"></span>
+    </div>
+</div>
+
+<!-- ==================== 隐藏的文件输入 ==================== -->
+<input type="file" id="file-input-image" accept=".jpg,.jpeg,.png,.bmp" class="hidden" onchange="handleImageFile(this.files[0])">
+<input type="file" id="file-input-video" accept=".mp4,.avi,.mov,.mkv" class="hidden" onchange="handleVideoFile(this.files[0])">
+<input type="file" id="file-input-batch" accept=".jpg,.jpeg,.png,.bmp" multiple class="hidden" onchange="handleBatchFiles(this.files)">
+<input type="file" id="file-input-model" accept=".pt" class="hidden" onchange="handleModelFile(this.files[0])">
+
+<!-- ==================== 用户管理模态框 ==================== -->
+<div class="modal-overlay" id="user-mgmt-modal">
+    <div class="modal-box" style="width:700px;max-width:95vw;">
+        <h3>用户管理</h3>
+        <div class="user-mgmt-table-container" style="max-height:400px;overflow-y:auto;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>用户名</th><th>邮箱</th><th>角色</th><th>状态</th>
+                        <th>注册时间</th><th>最后登录</th><th style="width:100px;">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="user-mgmt-tbody"></tbody>
+            </table>
+        </div>
+        <div class="history-pagination" id="user-pagination" style="margin-top:8px;"></div>
+        <button class="close-btn" onclick="document.getElementById('user-mgmt-modal').classList.remove('active')">关闭</button>
+        <div style="clear:both;"></div>
+    </div>
+</div>
+
+<!-- ==================== 关于模态框 ==================== -->
+<div class="modal-overlay" id="about-modal">
+    <div class="modal-box">
+        <h3>关于</h3>
+        <p><strong>交通标志智能检测系统</strong></p>
+        <p>版本: 2.2.0</p>
+        <p>引擎: YOLOv8</p>
+        <p>框架: FastAPI + WebSocket</p>
+        <hr style="border-color:var(--border);margin:8px 0;">
+        <p>基于深度学习的实时交通标志检测平台。</p>
+        <button class="close-btn" onclick="closeAbout()">关闭</button>
+        <div style="clear:both;"></div>
+    </div>
+</div>
+
+<!-- ==================== 修改密码模态框 ==================== -->
+<div class="modal-overlay" id="change-pw-modal">
+    <div class="modal-box" style="width:380px;">
+        <h3>修改密码</h3>
+        <form id="change-pw-form" onsubmit="return submitChangePassword(event)">
+            <div class="input-group">
+                <label>旧密码</label>
+                <input type="password" id="pw-old" required autocomplete="current-password">
+            </div>
+            <div class="input-group">
+                <label>新密码</label>
+                <input type="password" id="pw-new" required minlength="6" autocomplete="new-password">
+            </div>
+            <div class="input-group">
+                <label>确认新密码</label>
+                <input type="password" id="pw-new2" required minlength="6" autocomplete="new-password">
+            </div>
+            <div class="error-msg" id="pw-error"></div>
+            <div style="display:flex;gap:8px;margin-top:12px;">
+                <button type="submit" class="submit-btn" style="flex:1;">确认修改</button>
+                <button type="button" class="close-btn" onclick="closeChangePwModal()" style="flex:1;">取消</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script src="/static/js/auth.js?v=1"></script>
+<script src="/static/js/api.js?v=1"></script>
+<script src="/static/js/app.js?v=5"></script>
+</body>
+</html>
