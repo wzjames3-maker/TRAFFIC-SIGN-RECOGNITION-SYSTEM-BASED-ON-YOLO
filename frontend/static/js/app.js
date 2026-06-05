@@ -23,6 +23,15 @@ const state = {
     videoCurrentFrame: 0,
     videoFps: 30,
     seeking: false,
+    videoFinished: false,    // 后端是否已完成处理
+    frameBuffer: [],         // 帧缓冲
+    playbackTimer: null,     // 播放定时器
+    playbackSpeed: 1,        // 播放速度倍率
+    baseInterval: 125,       // 基础取帧间隔(ms)
+    pendingCommand: null,    // 等待后端确认的命令 ('pause'|'resume')
+    _pendingTimer: null,     // pendingCommand 超时定时器
+    speedChanging: false,    // 速度切换防抖锁
+    _speedTimer: null,       // 速度切换防抖定时器引用
 
     // 摄像头
     cameraWs: null,
@@ -83,7 +92,6 @@ document.addEventListener('DOMContentLoaded', () => {
     updateStatusTime();
     setInterval(updateStatusTime, 1000);
     loadModelStatus();
-    loadInitialStats();
     // 默认加载仪表盘
     loadDashboard();
 });
@@ -159,8 +167,20 @@ async function loadDashboard() {
             API.get('/api/history/dashboard'),
             API.get('/api/model/status'),
         ]);
+
+        if (!dashResp.ok || !modelResp.ok) {
+            // 未认证或其他错误，隐藏 loading 由 requireAuth 重定向处理
+            hideLoading();
+            if (dashResp.status === 401 || modelResp.status === 401) {
+                AUTH.requireAuth();
+            }
+            return;
+        }
+
         const dash = await dashResp.json();
         const model = await modelResp.json();
+
+        hideLoading();
 
         // 状态指示灯
         const dot = document.getElementById('dash-status-dot');
@@ -199,6 +219,7 @@ async function loadDashboard() {
         renderDashRecent(dash.recent_tasks);
 
     } catch (e) {
+        hideLoading();
         console.error('Dashboard load error:', e);
         // 给用户可见的错误提示
         const tbody = document.getElementById('dash-recent-tbody');
@@ -513,8 +534,8 @@ async function handleImageFile(file) {
         document.getElementById('current-file').textContent = `文件: ${file.name}`;
         document.getElementById('current-time').textContent = `耗时: ${data.elapsed}s`;
         if (data.count > 0) {
-            const parts = Object.entries(countBy(data.detections.map(d => d.class)))
-                .map(([cls, cnt]) => `${cls}×${cnt}`);
+            const parts = Object.entries(countBy(data.detections.map(d => cn(d.class))))
+                .map(([cls, cnt]) => `${cn(cls)}×${cnt}`);
             document.getElementById('current-result').textContent =
                 `检测到 ${data.count} 个标志\n${parts.join('、')}`;
         } else {
@@ -593,44 +614,24 @@ function connectVideoWs(taskId, filename) {
 
         if (data.type === 'frame') {
             hideLoading();
-            showDetectionImage(data.image, data.detections);
-            // 保存最后一帧
-            state.currentAnnotatedImage = data.image;
-            state.currentFile = filename;
-            enableResultButtons();
-
-            data.detections.forEach(d => {
-                state.totalDetections += 1;
-                state.detectionCounts[d.class] = (state.detectionCounts[d.class] || 0) + 1;
-                addLogEntry(filename, d.class, d.confidence, data.frame_idx);
-                addRealtimeEntry(d.class, d.confidence);
-            });
-
-            updateStatCards();
-            updateStatsTable();
-
             state.videoTotalFrames = data.total_frames;
-            state.videoCurrentFrame = data.frame_idx;
             state.videoFps = data.fps || 30;
-
-            if (!state.seeking) {
-                // 用 processed_frames（连续递增）计算进度，避免跳帧导致进度不准
-                const progress = (data.processed_frames / Math.max(1, data.total_frames)) * 1000;
-                document.getElementById('seek-slider').value = Math.round(progress);
-                // 用 TARGET_FPS=8 计算实际处理时间（与后端一致）
-                document.getElementById('video-time').textContent =
-                    frameToTime(data.processed_frames, 8);
-                document.getElementById('video-duration').textContent =
-                    frameToTime(data.total_frames, 8);
-            }
-
+            // 推入缓冲区
+            state.frameBuffer.push({
+                image: data.image,
+                detections: data.detections,
+                frame_idx: data.frame_idx,
+                filename: filename,
+            });
+            document.getElementById('video-duration').textContent =
+                frameToTime(data.total_frames, state.videoFps);
             document.getElementById('current-file').textContent = `文件: ${filename}`;
-            document.getElementById('current-result').textContent =
-                `处理中: ${data.processed_frames}/${data.total_frames} 帧`;
-            document.getElementById('current-time').textContent = `帧: ${data.frame_idx}`;
-
             state.totalFiles = 1;
             updateStatCards();
+            // 自动启动播放（仅在非暂停状态下）
+            if (!state.playbackTimer && !state.videoPaused) {
+                startPlayback();
+            }
 
         } else if (data.type === 'finished') {
             onVideoFinished(data, filename);
@@ -638,6 +639,16 @@ function connectVideoWs(taskId, filename) {
         } else if (data.type === 'error') {
             alert(`视频错误: ${data.message}`);
             resetVideoState();
+
+        } else if (data.type === 'control') {
+            // 后端确认的暂停/恢复命令
+            if (data.action === 'paused' && state.pendingCommand === 'pause') {
+                state.pendingCommand = null;
+                clearTimeout(state._pendingTimer);
+            } else if (data.action === 'resumed' && state.pendingCommand === 'resume') {
+                state.pendingCommand = null;
+                clearTimeout(state._pendingTimer);
+            }
         }
     };
 
@@ -656,6 +667,10 @@ function connectVideoWs(taskId, filename) {
             hideLoading();
             setStatus('视频连接中断');
         }
+        // 等待确认时连接断开 → 清除 pendingCommand
+        state.pendingCommand = null;
+        clearTimeout(state._pendingTimer);
+        state._pendingTimer = null;
     };
 
     state.videoWs.onerror = () => {
@@ -664,7 +679,65 @@ function connectVideoWs(taskId, filename) {
     };
 }
 
+/** 启动播放定时器，以恒定速率从缓冲区取帧显示 */
+function startPlayback() {
+    if (state.playbackTimer) return;
+    const interval = Math.max(30, state.baseInterval / state.playbackSpeed); // 最低 30ms 防止浏览器节流
+    state.playbackTimer = setInterval(() => {
+        if (state.frameBuffer.length > 0) {
+            const frame = state.frameBuffer.shift();
+            showDetectionImage(frame.image, frame.detections);
+            state.currentAnnotatedImage = frame.image;
+            state.currentFile = frame.filename;
+            enableResultButtons();
+
+            frame.detections.forEach(d => {
+                state.totalDetections += 1;
+                state.detectionCounts[d.class] = (state.detectionCounts[d.class] || 0) + 1;
+                addLogEntry(frame.filename, d.class, d.confidence, frame.frame_idx);
+                addRealtimeEntry(d.class, d.confidence);
+            });
+            updateStatCards();
+            updateStatsTable();
+
+            state.videoCurrentFrame = frame.frame_idx;
+
+            if (!state.seeking) {
+                const progress = (frame.frame_idx / Math.max(1, state.videoTotalFrames)) * 1000;
+                document.getElementById('seek-slider').value = Math.round(progress);
+                document.getElementById('video-time').textContent =
+                    frameToTime(frame.frame_idx, state.videoFps);
+            }
+
+            document.getElementById('current-file').textContent = `文件: ${frame.filename}`;
+            document.getElementById('current-result').textContent =
+                `处理中: ${frame.frame_idx}/${state.videoTotalFrames} 帧`;
+            document.getElementById('current-time').textContent = `帧: ${frame.frame_idx}`;
+            state.totalFiles = 1;
+            updateStatCards();
+        }
+        // 后端已处理完且缓冲区为空 → 停止播放
+        if (state.frameBuffer.length === 0 && state.videoFinished) {
+            stopPlayback();
+            // 触发完成 UI（只执行一次）
+            if (!state._finishHandled) {
+                state._finishHandled = true;
+                // onVideoFinished 会由 WebSocket finished 消息触发
+            }
+        }
+    }, interval);
+}
+
+/** 停止播放定时器 */
+function stopPlayback() {
+    if (state.playbackTimer) {
+        clearInterval(state.playbackTimer);
+        state.playbackTimer = null;
+    }
+}
+
 function onVideoFinished(data, filename) {
+    state.videoFinished = true;
     state.videoPlaying = false;
     state.videoPaused = false;
     document.getElementById('btn-play-pause').disabled = true;
@@ -674,7 +747,7 @@ function onVideoFinished(data, filename) {
     const counts = data.detection_counts || {};
     if (data.total_detections > 0) {
         const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5);
-        const text = top.map(([cls, cnt]) => `${cls}×${cnt}`).join('、');
+        const text = top.map(([cls, cnt]) => `${cn(cls)}×${cnt}`).join('、');
         document.getElementById('current-result').textContent =
             `检测到 ${data.total_detections} 个标志: ${text}`;
     } else {
@@ -682,7 +755,6 @@ function onVideoFinished(data, filename) {
     }
     document.getElementById('current-time').textContent = `处理: ${data.processed_frames} 帧 · 耗时: ${data.elapsed || '--'}s`;
 
-    // 处理速度 = 处理帧数 / 耗时（真正的 FPS）
     const fps = data.elapsed > 0
         ? (data.processed_frames / data.elapsed).toFixed(1)
         : '--';
@@ -696,15 +768,31 @@ function togglePlayPause() {
     const btn = document.getElementById('btn-play-pause');
 
     if (state.videoPlaying) {
-        // → 暂停
         state.videoWs.send(JSON.stringify({ command: 'pause' }));
+        state.pendingCommand = 'pause';
+        clearTimeout(state._pendingTimer);
+        state._pendingTimer = setTimeout(() => {
+            if (state.pendingCommand === 'pause') {
+                state.pendingCommand = null;
+                setStatus('暂停确认超时，请检查连接');
+            }
+        }, 2000);
+        stopPlayback();
         state.videoPlaying = false;
         state.videoPaused = true;
         btn.textContent = '▶';
         setStatus('已暂停');
     } else {
-        // → 继续
         state.videoWs.send(JSON.stringify({ command: 'resume' }));
+        state.pendingCommand = 'resume';
+        clearTimeout(state._pendingTimer);
+        state._pendingTimer = setTimeout(() => {
+            if (state.pendingCommand === 'resume') {
+                state.pendingCommand = null;
+                setStatus('恢复确认超时，请检查连接');
+            }
+        }, 2000);
+        startPlayback();
         state.videoPlaying = true;
         state.videoPaused = false;
         btn.textContent = '⏸';
@@ -712,7 +800,27 @@ function togglePlayPause() {
     }
 }
 
-function seekPressed() { state.seeking = true; }
+/** 设置播放速度 */
+function setPlaybackSpeed(speed) {
+    if (state.speedChanging) return;
+    state.speedChanging = true;
+    state.playbackSpeed = speed;
+    if (state.playbackTimer) {
+        stopPlayback();
+        startPlayback();
+    }
+    // 更新速度标签
+    const label = document.getElementById('speed-label');
+    if (label) label.textContent = speed + 'x';
+    clearTimeout(state._speedTimer);
+    state._speedTimer = setTimeout(() => { state.speedChanging = false; }, 100);
+}
+
+function seekPressed() {
+    state.seeking = true;
+    // 拖动进度条时暂停播放（但不通知后端，seekReleased 中恢复）
+    stopPlayback();
+}
 
 function seekMoved(value) {
     if (state.videoTotalFrames > 0) {
@@ -727,7 +835,13 @@ function seekReleased() {
     if (!state.videoWs || state.videoWs.readyState !== WebSocket.OPEN) return;
     const value = parseInt(document.getElementById('seek-slider').value);
     const targetFrame = Math.round(value / 1000 * state.videoTotalFrames);
+    // 清空缓冲区，跳转后重新填充
+    state.frameBuffer = [];
     state.videoWs.send(JSON.stringify({ command: 'seek', frame: targetFrame }));
+    // 如果 seek 前正在播放，恢复播放
+    if (state.videoPlaying && !state.videoPaused) {
+        startPlayback();
+    }
     setStatus(`跳转到第 ${targetFrame} 帧`);
 }
 
@@ -739,21 +853,34 @@ function stopVideoProcessing() {
         state.videoWs = null;
     }
     if (state.videoTaskId) {
-        // 通知后端清理任务（fire and forget）
         try { API.post(`/api/detect/video/stop/${state.videoTaskId}`, {}).catch(() => {}); } catch (e) {}
-        state.videoTaskId = null;
     }
     resetVideoState();
 }
 
 /** 重置视频相关 UI 状态（不关闭 WS） */
 function resetVideoState() {
+    // 先清除待确认命令和超时定时器，再停止播放
+    state.pendingCommand = null;
+    clearTimeout(state._pendingTimer);
+    state._pendingTimer = null;
+    clearTimeout(state._speedTimer);
+    state._speedTimer = null;
+    state.playbackSpeed = 1;
+    state.speedChanging = false;
+    stopPlayback();
+    state.frameBuffer = [];
+    state.videoFinished = false;
     state.videoPlaying = false;
     state.videoPaused = false;
     state.videoTaskId = null;
     document.getElementById('btn-play-pause').disabled = true;
     document.getElementById('btn-play-pause').textContent = '⏸';
     document.getElementById('btn-stop-video').disabled = true;
+    const label = document.getElementById('speed-label');
+    if (label) label.textContent = '1x';
+    const sel = document.getElementById('speed-select');
+    if (sel) sel.value = '1';
 }
 
 // ============================================================
@@ -837,7 +964,7 @@ function connectCameraWs() {
             if (data.detections.length > 0) {
                 const latest = data.detections[data.detections.length - 1];
                 document.getElementById('current-result').textContent =
-                    `${latest.class} (${(latest.confidence * 100).toFixed(1)}%)`;
+                    `${cn(latest.class)} (${(latest.confidence * 100).toFixed(1)}%)`;
             }
 
         } else if (data.type === 'error') {
@@ -966,7 +1093,7 @@ function showDetectionImage(base64Data, detections) {
                 ctx.strokeRect(x1, y1, boxW, boxH);
 
                 // 标签背景
-                const label = `${esc(d.class)} ${(d.confidence * 100).toFixed(0)}%`;
+                const label = `${esc(cn(d.class))} ${(d.confidence * 100).toFixed(0)}%`;
                 ctx.font = 'bold 16px "Microsoft YaHei", sans-serif';
                 const metrics = ctx.measureText(label);
                 const labelH = 24;
@@ -1048,7 +1175,7 @@ function addLogEntry(filename, className, confidence, frameIdx) {
     tr.innerHTML = `
         <td>${timeStr}</td>
         <td>${esc(filename)}</td>
-        <td>${esc(className)}</td>
+        <td>${esc(cn(className))}</td>
         <td>${(confidence * 100).toFixed(1)}%</td>
         <td>${frameIdx || '-'}</td>`;
     tbody.appendChild(tr);
@@ -1073,7 +1200,7 @@ function addRealtimeEntry(className, confidence) {
 
     tr.innerHTML = `
         <td>${timeStr}</td>
-        <td>${esc(className)}</td>
+        <td>${esc(cn(className))}</td>
         <td class="${confClass}">${(confidence * 100).toFixed(1)}%</td>`;
     tbody.appendChild(tr);
 
@@ -1088,6 +1215,32 @@ function addRealtimeEntry(className, confidence) {
 function clearRealtimeList() {
     document.getElementById('realtime-tbody').innerHTML = '';
     document.getElementById('realtime-count').textContent = '检测数: 0';
+}
+
+function clearStatsTable() {
+    document.getElementById('stats-tbody').innerHTML = '';
+    state.detectionCounts = {};
+    state.totalDetections = 0;
+    state.totalFiles = 0;
+    updateStatCards();
+    syncAnalysisStats();
+}
+
+function clearLogTable() {
+    document.getElementById('log-tbody').innerHTML = '';
+}
+
+/** 重置分析页所有状态（state + 表格 + 卡片） */
+function resetAnalysisPage() {
+    state.detectionCounts = {};
+    state.totalDetections = 0;
+    state.totalFiles = 0;
+    document.getElementById('stats-tbody').innerHTML = '';
+    document.getElementById('log-tbody').innerHTML = '';
+    document.getElementById('realtime-tbody').innerHTML = '';
+    document.getElementById('realtime-count').textContent = '检测数: 0';
+    updateStatCards();
+    syncAnalysisStats();
 }
 
 // ============================================================
@@ -1110,7 +1263,7 @@ function updateStatsTable() {
         .forEach(([cls, cnt]) => {
             const tr = document.createElement('tr');
             const pct = total > 0 ? (cnt / total * 100).toFixed(1) : '0';
-            tr.innerHTML = `<td>${esc(cls)}</td><td>${cnt}</td><td>${pct}%</td>`;
+            tr.innerHTML = `<td>${esc(cn(cls))}</td><td>${cnt}</td><td>${pct}%</td>`;
             tbody.appendChild(tr);
         });
 }
@@ -1135,18 +1288,10 @@ function stopAllProcessing() {
 // 清空结果（仅 UI + 后端数据，不停线程）
 // ============================================================
 function clearResultsUI() {
-    document.getElementById('log-tbody').innerHTML = '';
-    document.getElementById('stats-tbody').innerHTML = '';
-    document.getElementById('realtime-tbody').innerHTML = '';
-    document.getElementById('realtime-count').textContent = '检测数: 0';
+    resetAnalysisPage();
 
-    state.totalDetections = 0;
-    state.totalFiles = 0;
-    state.detectionCounts = {};
     state.currentAnnotatedImage = null;
     state.currentFile = null;
-
-    updateStatCards();
 
     document.getElementById('current-file').textContent = '文件: --';
     document.getElementById('current-result').textContent = '结果: 等待中...';
@@ -1221,23 +1366,58 @@ function saveResult() {
 }
 
 // ============================================================
-// 导出报告 — 从后端 API 导出全量历史数据
+// 导出报告 — 从后端 API 导出全量历史数据（自动翻译 class_name 为中文）
 // ============================================================
 function downloadReport(format) {
     const filename = `检测报告_${new Date().toISOString().slice(0, 10)}.${format}`;
     const url = `/api/history/export/${format}`;
     setStatus(`正在导出 ${format.toUpperCase()} 报告...`);
 
-    // 使用隐藏 iframe 或 fetch 下载
     fetch(url, {
         method: 'GET',
         headers: { 'Authorization': `Bearer ${AUTH.getToken()}` },
     })
     .then(resp => {
         if (!resp.ok) throw new Error('导出失败');
-        return resp.blob();
+        return resp.text();
     })
-    .then(blob => {
+    .then(text => {
+        let content, mimeType;
+
+        if (format === 'json') {
+            // JSON: 解析后为每条记录添加 class_name_cn 字段
+            const data = JSON.parse(text);
+            if (data.results && Array.isArray(data.results)) {
+                data.results.forEach(r => {
+                    if (r.class_name) {
+                        r.class_name_cn = cn(r.class_name);
+                    }
+                });
+            }
+            content = JSON.stringify(data, null, 2);
+            mimeType = 'application/json';
+        } else {
+            // CSV: 翻译 class_name 列
+            if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+            const lines = text.split(/\r?\n/).filter(l => l.trim());
+            if (lines.length > 1) {
+                const headers = lines[0].split(',');
+                const idx = headers.findIndex(h => h.trim() === 'class_name');
+                if (idx >= 0) {
+                    for (let i = 1; i < lines.length; i++) {
+                        const cols = lines[i].split(',');
+                        if (cols[idx]) {
+                            cols[idx] = cn(cols[idx].trim());
+                            lines[i] = cols.join(',');
+                        }
+                    }
+                }
+            }
+            content = lines.join('\n');
+            mimeType = 'text/csv;charset=utf-8-sig';
+        }
+
+        const blob = new Blob([content], { type: mimeType });
         const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = blobUrl;
@@ -1329,7 +1509,7 @@ async function loadHistory(page) {
     const type = document.getElementById('hist-type').value;
     const start = document.getElementById('hist-start').value;
     const end = document.getElementById('hist-end').value;
-    const params = new URLSearchParams({ page: historyPage, size: 15 });
+    const params = new URLSearchParams({ page: historyPage, size: 10 });
     if (type) params.set('task_type', type);
     if (start) params.set('start_date', start);
     if (end) params.set('end_date', end + 'T23:59:59');
@@ -1366,7 +1546,7 @@ function renderHistoryTable(data) {
 
     // 分页
     const pag = document.getElementById('history-pagination');
-    const totalPages = Math.ceil(data.total / 15) || 1;
+    const totalPages = Math.ceil(data.total / 10) || 1;
     let html = '';
     if (historyPage > 1) html += `<button onclick="loadHistory(${historyPage - 1})">上一页</button>`;
     for (let i = 1; i <= totalPages && i <= 10; i++) {
@@ -1401,7 +1581,7 @@ async function viewTaskDetail(taskId) {
         task.results.forEach(r => {
             const bbox = r.bbox ? `[${r.bbox.map(v => Math.round(v)).join(',')}]` : '-';
             html += `<tr>
-                <td>${esc(r.class_name)}</td>
+                <td>${esc(cn(r.class_name))}</td>
                 <td>${(r.confidence * 100).toFixed(1)}%</td>
                 <td>${r.frame_index != null ? r.frame_index : '-'}</td>
                 <td style="font-size:10px;">${bbox}</td>
@@ -1422,15 +1602,53 @@ function closeTaskDetail() {
 async function exportTaskDetail(taskId, format) {
     try {
         const resp = await API.get(`/api/history/export/${format}?task_id=${taskId}`);
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
+        if (!resp.ok) throw new Error('导出失败');
+        const text = await resp.text();
+
+        let content, mimeType, filename;
+
+        if (format === 'json') {
+            const data = JSON.parse(text);
+            if (data.results && Array.isArray(data.results)) {
+                data.results.forEach(r => {
+                    if (r.class_name) {
+                        r.class_name_cn = cn(r.class_name);
+                    }
+                });
+            }
+            content = JSON.stringify(data, null, 2);
+            mimeType = 'application/json';
+            filename = `task_${taskId}.json`;
+        } else {
+            if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+            const lines = text.split(/\r?\n/).filter(l => l.trim());
+            if (lines.length > 1) {
+                const headers = lines[0].split(',');
+                const idx = headers.findIndex(h => h.trim() === 'class_name');
+                if (idx >= 0) {
+                    for (let i = 1; i < lines.length; i++) {
+                        const cols = lines[i].split(',');
+                        if (cols[idx]) {
+                            cols[idx] = cn(cols[idx].trim());
+                            lines[i] = cols.join(',');
+                        }
+                    }
+                }
+            }
+            content = lines.join('\n');
+            mimeType = 'text/csv;charset=utf-8-sig';
+            filename = `task_${taskId}.csv`;
+        }
+
+        const blob = new Blob([content], { type: mimeType });
+        const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.href = url;
-        a.download = `task_${taskId}.${format}`;
+        a.href = blobUrl;
+        a.download = filename;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
     } catch (e) {
         alert('导出失败: ' + (e.message || ''));
     }

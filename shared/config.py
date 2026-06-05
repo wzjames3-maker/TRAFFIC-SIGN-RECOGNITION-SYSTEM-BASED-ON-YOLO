@@ -74,4 +74,4 @@ WITH_GATEWAY = os.getenv("WITH_GATEWAY", "0") == "1"
 # ============================================================
 # 注册控制
 # ============================================================
-ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "1") == "1"
+ALLOW_REGISTRATION = True

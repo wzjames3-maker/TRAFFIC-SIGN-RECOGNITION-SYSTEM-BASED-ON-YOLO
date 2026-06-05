@@ -1,13 +1,42 @@
-.code-review-graph/
-logs/
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Environment
 .env
+.env.*
+
+# Runtime
+logs/
 uploads/
 temp/
 *.db
 *.db-shm
 *.db-wal
 .jwt_secret
+
+# Model files
 *.pt
-0.27/
+*.onnx
+*.pth
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Tools
+.code-review-graph/
+graphify-out/
+0.27

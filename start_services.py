@@ -38,18 +38,31 @@ try:
     p1 = subprocess.Popen(
         [sys.executable, "-m", "user_service.main"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace",
+        encoding="utf-8", errors="replace",
     )
     procs.append(("user", p1))
 
     p2 = subprocess.Popen(
         [sys.executable, "-m", "detection_service.main"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace",
+        encoding="utf-8", errors="replace",
     )
     procs.append(("detect", p2))
 
     print("  服务已启动, 等待就绪...\n")
+
+    # 等待 user_service 就绪（最多等 15 秒）
+    for i in range(30):
+        try:
+            resp = urllib.request.urlopen("http://127.0.0.1:8001/health", timeout=1)
+            if resp.status == 200:
+                print("  ✓ User Service 就绪")
+                break
+        except Exception:
+            pass
+        time.sleep(0.5)
+    else:
+        print("  ⚠ User Service 未在预期时间内就绪，仍在启动中...")
 
     # 等待 detection_service 就绪（最多等 15 秒）
     for i in range(30):

@@ -212,10 +212,24 @@ async def index():
 # 开发模式代理: 将 /api/auth/* 和 /api/users/* 代理到 user_service
 # ============================================================
 if not WITH_GATEWAY:
-    import httpx
+    import json as _json
+    import urllib.request
+    import urllib.error
     from fastapi.responses import JSONResponse
 
     PROXY_PREFIXES = ["/api/auth", "/api/users"]
+
+    def _do_proxy(method: str, url: str, headers: dict, body: bytes | None):
+        """同步代理请求 — 使用 Python 内置 urllib, 无第三方依赖"""
+        req = urllib.request.Request(url, data=body, method=method)
+        for k, v in headers.items():
+            if k.lower() not in ("host", "content-length", "transfer-encoding"):
+                req.add_header(k, v)
+        try:
+            resp = urllib.request.urlopen(req, timeout=30)
+            return resp.status, resp.read(), resp.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
 
     async def proxy_to_user_service(request: Request):
         path = request.url.path
@@ -229,22 +243,33 @@ if not WITH_GATEWAY:
         if request.url.query:
             target_url += f"?{request.url.query}"
 
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                headers = dict(request.headers)
-                headers.pop("host", None)
-                body = await request.body() if request.method in ("POST", "PUT", "PATCH") else None
-                r = await client.request(
-                    request.method, target_url,
-                    headers=headers, content=body,
+        headers = dict(request.headers)
+        headers.pop("host", None)
+        body = await request.body() if request.method in ("POST", "PUT", "PATCH") else None
+
+        print(f"[PROXY] {request.method} {path} → {target_url}", flush=True)
+
+        last_error = None
+        for attempt in range(3):
+            try:
+                status, resp_body, resp_headers = await asyncio.to_thread(
+                    _do_proxy, request.method, target_url, headers, body
                 )
-                return JSONResponse(
-                    content=r.json() if r.headers.get("content-type", "").startswith("application/json") else {"detail": r.text},
-                    status_code=r.status_code,
-                )
-        except Exception as e:
-            logger.error(f"代理失败: {path} → {e}")
-            return JSONResponse({"detail": "服务暂不可用", "error_code": "PROXY_ERROR"}, status_code=502)
+                print(f"[PROXY] attempt {attempt+1} → {status}", flush=True)
+                content_type = resp_headers.get("Content-Type", "") if resp_headers else ""
+                if "application/json" in content_type:
+                    content = _json.loads(resp_body)
+                else:
+                    content = {"detail": resp_body.decode("utf-8", errors="replace")}
+                return JSONResponse(content=content, status_code=status)
+            except Exception as e:
+                last_error = e
+                print(f"[PROXY] attempt {attempt+1} FAILED: {type(e).__name__}: {e}", flush=True)
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+
+        print(f"[PROXY] ALL 3 ATTEMPTS FAILED for {path}: {last_error}", flush=True)
+        return JSONResponse({"detail": "服务暂不可用", "error_code": "PROXY_ERROR"}, status_code=502)
 
     @app.middleware("http")
     async def dev_proxy_middleware(request: Request, call_next):

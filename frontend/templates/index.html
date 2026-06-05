@@ -279,6 +279,13 @@
                 <div class="video-controls hidden" id="video-controls">
                     <button class="ctrl-btn" id="btn-play-pause" onclick="togglePlayPause()" disabled>⏸</button>
                     <button class="ctrl-btn" id="btn-stop-video" onclick="stopVideoProcessing()" disabled title="停止">⏹</button>
+                    <select id="speed-select" onchange="setPlaybackSpeed(parseFloat(this.value))" class="speed-select">
+                        <option value="0.5">0.5x</option>
+                        <option value="1" selected>1x</option>
+                        <option value="2">2x</option>
+                        <option value="4">4x</option>
+                    </select>
+                    <span id="speed-label" class="speed-label">1x</span>
                     <span class="time-label" id="video-time">00:00</span>
                     <input type="range" class="seek-slider" id="seek-slider" min="0" max="1000" value="0"
                            onmousedown="seekPressed()" oninput="seekMoved(this.value)" onmouseup="seekReleased()">
@@ -355,6 +362,7 @@
                 <div class="panel-section">
                     <div class="section-header">
                         <span class="section-title">类型统计</span>
+                        <button class="clear-btn" onclick="clearStatsTable()">清空</button>
                     </div>
                     <div class="stats-container">
                         <table class="data-table">
@@ -383,6 +391,7 @@
         <div class="panel-section">
             <div class="section-header">
                 <span class="section-title">检测日志</span>
+                <button class="clear-btn" onclick="clearLogTable()">清空</button>
             </div>
             <div id="log-table-container">
                 <table class="data-table">
@@ -523,6 +532,7 @@
 </div>
 
 <script src="/static/js/auth.js?v=1"></script>
+<script src="/static/js/labels.js?v=1"></script>
 <script src="/static/js/api.js?v=1"></script>
 <script src="/static/js/app.js?v=5"></script>
 </body>

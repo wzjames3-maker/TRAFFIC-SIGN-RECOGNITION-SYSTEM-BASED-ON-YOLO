@@ -444,6 +444,30 @@ select option {
     height: 14px;
     background: var(--text-primary);
 }
+.video-controls .speed-select {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    padding: 2px 6px;
+    color: var(--text-primary);
+    font-size: 11px;
+    cursor: pointer;
+    outline: none;
+}
+.video-controls .speed-select:hover {
+    border-color: var(--border-light);
+}
+.video-controls .speed-select option {
+    background: var(--bg-sidebar);
+    color: var(--text-primary);
+}
+.video-controls .speed-label {
+    color: var(--text-muted);
+    font-size: 11px;
+    margin-left: 2px;
+    min-width: 24px;
+    display: inline-block;
+}
 
 /* 检测日志 */
 #log-view {

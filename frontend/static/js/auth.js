@@ -192,13 +192,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         const resp = await fetch('/api/auth/config');
         if (resp.ok) {
             const data = await resp.json();
-            if (data.allow_registration) {
-                registerTab.style.display = '';
+            if (!data.allow_registration) {
+                registerTab.style.display = 'none';
             }
         }
-    } catch (e) {
-        // 获取配置失败，默认隐藏注册
-    }
+    } catch (e) { }
 });
 
 /**
